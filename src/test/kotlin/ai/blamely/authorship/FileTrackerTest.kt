@@ -71,4 +71,74 @@ class FileTrackerTest {
         t.applyEdit("a1\na2\npasted\na3\n", human())
         assertEquals(listOf("human", "human", "human", "human"), types(t.current(), 4))
     }
+
+    // ── Undo / redo (port of the VS Code plugin's FileTracker restore tests) ──
+    // Reported case: a rejected part of an AI edit, then Undo, came back as Human.
+
+    private val base = "function a() {\n}\n"
+    private val withAi = "function a() {\n  const x = compute();\n  if (x) {\n    log(x);\n  }\n\n  return x;\n}\n"
+    private val rejected = "function a() {\n  const x = compute();\n  return x;\n}\n"
+
+    @Test
+    fun undoPutsBackTheAuthorshipTheRestoredContentHad() {
+        val t = FileTracker(base, null)
+        t.applyEdit(withAi, ai)
+        val before = types(t.current(), 8)
+        t.applyEdit(rejected, human()) // the rejection: lines removed, no AI signal
+        t.markFlushed()
+
+        assertTrue(t.restore(withAi))
+        assertEquals(before, types(t.current(), 8))
+        assertEquals(withAi, t.content())
+        assertTrue(t.isDirty())
+    }
+
+    @Test
+    fun changeAfterUndoIsDiffedAgainstTheRestoredContent() {
+        val t = FileTracker(base, null)
+        t.applyEdit(withAi, ai)
+        val before = types(t.current(), 8)
+        t.applyEdit(rejected, human())
+        t.restore(withAi)
+        t.applyEdit(withAi + "// note\n", human())
+        assertEquals(before + "human", types(t.current(), 9))
+    }
+
+    @Test
+    fun redoGoesForwardTheSameWay() {
+        val t = FileTracker(base, null)
+        t.applyEdit(withAi, ai)
+        t.applyEdit(rejected, human())
+        val afterReject = types(t.current(), 4)
+        t.restore(withAi)
+        assertTrue(t.restore(rejected))
+        assertEquals(afterReject, types(t.current(), 4))
+    }
+
+    @Test
+    fun undoBackToTheSeedRestoresThePriorLog() {
+        val prior = WorkingLog(lines = listOf(
+            LineAttribution(1, 1, human()),
+            LineAttribution(2, 2, Author(AuthorType.AI, tool = "copilot", genType = "chat")),
+        ))
+        val t = FileTracker("h1\nagent2\n", prior)
+        t.applyEdit("h1\n", human())
+        assertTrue(t.restore("h1\nagent2\n"))
+        assertEquals(listOf("human", "ai"), types(t.current(), 2))
+    }
+
+    @Test
+    fun contentNeverSeenIsFoldedAsHuman() {
+        val t = FileTracker("a\n", null)
+        t.applyEdit("a\nb\n", ai)
+        assertFalse(t.restore("a\nb\nolder line\n"))
+        assertEquals(listOf("human", "ai", "human"), types(t.current(), 3))
+    }
+
+    @Test
+    fun restoringTheCurrentContentIsANoOp() {
+        val t = FileTracker("a\n", null)
+        assertTrue(t.restore("a\n"))
+        assertFalse(t.isDirty())
+    }
 }

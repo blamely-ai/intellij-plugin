@@ -59,6 +59,33 @@ class WorkingLogTracker(private val project: Project) : Disposable {
         }
     }
 
+    /** Called by CompletionDetector for an undo or redo: the document went back (or
+     *  forward) to content it held before, so the tracker reinstates the authorship
+     *  that content had (FileTracker.restore) instead of attributing it to anyone
+     *  anew. prevText is the content before the undo — the baseline if this is the
+     *  first the tracker sees of the file. Mirrors the VS Code plugin's
+     *  onHistoryReplay. */
+    fun onHistoryReplay(absPath: String, prevText: String, newText: String) {
+        if (absPath.isBlank() || newText == prevText || !BlamelySettings.getInstance().attributionV2) return
+        if (project.getService(ai.blamely.git.GitOpState::class.java)?.isActive() == true) {
+            discardFile(absPath)
+            return
+        }
+        exec.submit {
+            try {
+                val ft = trackers.getOrPut(absPath) { seedTracker(absPath, prevText) }
+                ft.restore(newText)
+                // Persist it: the gutter reads the on-disk log, and a log that
+                // describes the pre-undo content leaves the restored lines
+                // unaccounted for there.
+                flushTasks.remove(absPath)?.cancel(false)
+                flushTasks[absPath] = exec.schedule({ flush(absPath) }, FLUSH_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                // best-effort: a working-log failure must never disrupt the IDE
+            }
+        }
+    }
+
     /** Flush every tracked file immediately (e.g. on IDE focus loss, before a commit
      *  reads the working log). Runs on the worklog executor for map safety. With
      *  force=true, re-persist even non-dirty trackers — used on a same-SHA branch

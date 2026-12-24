@@ -78,6 +78,7 @@ class BlamelyStartupActivity : ProjectActivity {
             val workingLog = project.getService(ai.blamely.authorship.WorkingLogTracker::class.java)
             if (detector != null && workingLog != null) {
                 detector.onEditObserved = { absPath, prev, next, author -> workingLog.onEdit(absPath, prev, next, author) }
+                detector.onHistoryReplayed = { absPath, prev, next -> workingLog.onHistoryReplay(absPath, prev, next) }
             }
             detector?.register()
             // Detects Copilot agent-mode / chat file writes (new files + rewrites)
