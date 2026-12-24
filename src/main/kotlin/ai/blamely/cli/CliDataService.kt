@@ -138,6 +138,7 @@ class CliDataService(private val project: Project) : Disposable {
         periodicAlarm.addRequest(
             {
                 if (!project.isDisposed) {
+                    refreshDaemonStatus()
                     refresh()
                     schedulePeriodic()
                 }
@@ -429,7 +430,7 @@ class CliDataService(private val project: Project) : Disposable {
             // to it and we must NOT clobber the gutter — see apply guard below.
             val refreshStartMs = System.currentTimeMillis()
             try {
-                checkDaemonHealth()
+                refreshDaemonStatus()
                 val blameService = project.getService(BlameMapService::class.java)
                 val repoRoots = projectRepoRoots()
                 if (repoRoots.isEmpty()) {
@@ -780,8 +781,30 @@ class CliDataService(private val project: Project) : Disposable {
         }
     }
 
-    private fun checkDaemonHealth() {
-        daemonStatus = CliHealth.check().daemon
+    /**
+     * Asks the daemon whether it is up and, when the answer changed, repaints what
+     * shows it (the tool window's daemon line). Returns the answer. Call it off
+     * the EDT: it makes one local /health request (CliHealth.probeDaemon).
+     *
+     * The status-bar widget's heartbeat calls this every 5 seconds, and the
+     * periodic refresh calls it too, so the line stays current when that widget
+     * is switched off.
+     *
+     * It used to be asked from the v1 refresh alone. With Attribution v2 on — the
+     * default — that code never ran, the value stayed at its initial
+     * `running = false`, and the tool window said "daemon not detected" next to
+     * a healthy daemon.
+     */
+    fun refreshDaemonStatus(): DaemonStatus {
+        val next = CliHealth.probeDaemon()
+        if (next != daemonStatus) {
+            daemonStatus = next
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                project.messageBus.syncPublisher(BlameUpdateListener.TOPIC).blameUpdated()
+            }
+        }
+        return next
     }
 
     private fun lineSha(s: String): String =

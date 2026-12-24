@@ -1,6 +1,7 @@
 package ai.blamely.ui
 
 import ai.blamely.cli.CliDataService
+import ai.blamely.cli.DaemonStatus
 import ai.blamely.core.BlameMapService
 import ai.blamely.core.BlameUpdateListener
 import ai.blamely.core.LineBlame
@@ -317,12 +318,7 @@ private class CurrentChangesPanel(private val project: Project) : JPanel(BorderL
         }
         runtimeInner.add(branchHeader)
         runtimeInner.add(Box.createVerticalStrut(4))
-        val daemonLabel = when {
-            daemon?.running == true -> "blamely daemon running on port ${daemon.port}"
-            daemon?.port != null -> "blamely daemon offline (port ${daemon.port})"
-            else -> "blamely daemon not detected — run blamely install && blamely daemon"
-        }
-        runtimeInner.add(mutedRow(daemonLabel))
+        runtimeInner.add(mutedRow(daemonStatusLabel(daemon)))
         fileListPanel.add(changesRoundedCard(runtimeInner))
         fileListPanel.add(Box.createVerticalStrut(12))
 
@@ -1719,3 +1715,13 @@ private data class FileLineSplit(
     val humanDeleted: Int,
 )
 
+/**
+ * The tool window's daemon line. On macOS and Linux the daemon listens on a Unix
+ * socket and has no port to name.
+ */
+internal fun daemonStatusLabel(daemon: DaemonStatus?): String = when {
+    daemon?.running == true && daemon.port != null -> "blamely daemon running on port ${daemon.port}"
+    daemon?.running == true -> "blamely daemon running"
+    daemon?.port != null -> "blamely daemon offline (port ${daemon.port})"
+    else -> "blamely daemon not detected — run blamely install && blamely daemon"
+}
