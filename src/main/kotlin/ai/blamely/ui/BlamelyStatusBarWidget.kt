@@ -1,6 +1,7 @@
 package ai.blamely.ui
 
-import ai.blamely.cli.CliPaths
+import ai.blamely.cli.CliDataService
+import ai.blamely.cli.CliHealth
 import ai.blamely.core.BlameMapService
 import ai.blamely.core.BlameUpdateListener
 import com.intellij.openapi.application.ApplicationManager
@@ -12,9 +13,6 @@ import com.intellij.ui.JBColor
 import java.awt.Cursor
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -140,39 +138,11 @@ class BlamelyStatusBarWidget(private val project: Project) : CustomStatusBarWidg
         }
     }
 
+    /** One question, one answer for the whole plugin: the service asks the daemon
+     *  and the tool window's daemon line shows the same result as this lamp. */
     private fun checkHealth(): Boolean {
-        val sock = CliPaths.readDaemonSocket()
-        if (sock != null) return checkHealthViaSocket(sock)
-        val port = CliPaths.readDaemonPort() ?: return false
-        return try {
-            val conn = URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection
-            conn.connectTimeout = 2_000
-            conn.readTimeout = 2_000
-            conn.requestMethod = "GET"
-            val ok = conn.responseCode == 200
-            conn.disconnect()
-            ok
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun checkHealthViaSocket(sockPath: String): Boolean {
-        return try {
-            val req = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-                .toByteArray(Charsets.UTF_8)
-            val addr = java.net.UnixDomainSocketAddress.of(sockPath)
-            java.nio.channels.SocketChannel.open(addr).use { ch ->
-                ch.configureBlocking(true)
-                ch.write(ByteBuffer.wrap(req))
-                val resp = ByteBuffer.allocate(256)
-                ch.read(resp)
-                resp.flip()
-                Charsets.UTF_8.decode(resp).toString().startsWith("HTTP/1.1 200")
-            }
-        } catch (_: Exception) {
-            false
-        }
+        val service = project.getService(CliDataService::class.java)
+        return (service?.refreshDaemonStatus() ?: CliHealth.probeDaemon()).running
     }
 
     override fun dispose() {

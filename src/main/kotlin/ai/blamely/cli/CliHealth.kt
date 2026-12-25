@@ -23,6 +23,9 @@ data class CliHealthReport(
 
 private const val INSTALL_URL = "https://blamely.ai"
 
+/** How long a /health request may take before the daemon counts as not answering. */
+private const val PROBE_TIMEOUT_MS = 2_000
+
 object CliHealth {
     private fun blamelyDirExists(): Boolean = CliPaths.blamelyHome().isDirectory
 
@@ -36,7 +39,17 @@ object CliHealth {
             || CliPaths.dbFile().isFile
     }
 
-    private fun probeDaemon(): DaemonStatus {
+    /**
+     * Asks the daemon's /health endpoint whether it is up: one local request, no
+     * git and no other process. This is the only place the plugin asks, so the
+     * status-bar lamp, the tool window's daemon line and the startup notification
+     * all go by the same answer.
+     *
+     * The wait is 2 seconds. The notification used to allow 0.8 while the lamp
+     * allowed 2, so a daemon that was merely slow to answer while the IDE was
+     * starting raised a "daemon offline" balloon under a green lamp.
+     */
+    fun probeDaemon(): DaemonStatus {
         val sock = CliPaths.readDaemonSocket()
         if (sock != null) {
             return probeDaemonViaSocket(sock)
@@ -44,8 +57,8 @@ object CliHealth {
         val port = CliPaths.readDaemonPort() ?: return DaemonStatus(running = false)
         return try {
             val conn = URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection
-            conn.connectTimeout = 800
-            conn.readTimeout = 800
+            conn.connectTimeout = PROBE_TIMEOUT_MS
+            conn.readTimeout = PROBE_TIMEOUT_MS
             conn.requestMethod = "GET"
             val ok = conn.responseCode == 200
             val body = conn.inputStream.bufferedReader().readText()

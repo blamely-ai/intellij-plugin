@@ -65,6 +65,11 @@ class CompletionDetector(private val project: Project) : Disposable {
     @Volatile
     var onEditObserved: ((absPath: String, prevText: String, newText: String, author: ai.blamely.authorship.Author) -> Unit)? = null
 
+    // Attribution v2: called for an undo or redo instead of onEditObserved. Such a
+    // change writes nothing new; it puts back content the document held before.
+    @Volatile
+    var onHistoryReplayed: ((absPath: String, prevText: String, newText: String) -> Unit)? = null
+
     @Volatile private var lastClipboardText: String = ""
     @Volatile private var lastClipboardReadMillis: Long = 0
 
@@ -361,12 +366,42 @@ class CompletionDetector(private val project: Project) : Disposable {
         scheduler.shutdownNow()
     }
 
+    /** Hands an undo/redo change to the working-log tracker with the full text
+     *  before and after it. Costs the same document copies as a classified edit,
+     *  so it is skipped when nothing consumes it. */
+    private fun reportHistoryReplay(event: DocumentEvent) {
+        val hook = onHistoryReplayed ?: return
+        if (!ai.blamely.settings.BlamelySettings.getInstance().attributionV2) return
+        try {
+            val vf = FileDocumentManager.getInstance().getFile(event.document) ?: return
+            if (!vf.isInLocalFileSystem) return
+            val newFull = event.document.text
+            val off = event.offset
+            val nfLen = event.newFragment.length
+            if (off !in 0..newFull.length || off + nfLen > newFull.length) return
+            val prevFull = newFull.substring(0, off) + event.oldFragment.toString() + newFull.substring(off + nfLen)
+            if (debugEnabled()) {
+                BlamelyLogger.info("undo/redo: ${vf.name} (-${event.oldFragment.length} +$nfLen chars)")
+            }
+            hook(vf.path, prevFull, newFull)
+        } catch (_: Exception) {
+            // best-effort: must never disrupt the editor
+        }
+    }
+
     private fun handle(event: DocumentEvent) {
         // Undo/redo replays history — not fresh authorship, so never attribute it.
         // (VS Code bails on TextDocumentChangeReason.Undo|Redo; IntelliJ exposes no
         // per-event reason, so we consult the UndoManager.)
+        //
+        // The working-log tracker is told, so it can put back the authorship the
+        // restored content had; otherwise whatever an undo brings back is credited
+        // to the author of the next change.
         val undo = UndoManager.getInstance(project)
-        if (undo.isUndoInProgress || undo.isRedoInProgress) return
+        if (undo.isUndoInProgress || undo.isRedoInProgress) {
+            reportHistoryReplay(event)
+            return
+        }
         val newFragment = event.newFragment.toString()
         if (newFragment.isEmpty()) return
 
