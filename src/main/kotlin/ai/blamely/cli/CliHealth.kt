@@ -2,8 +2,13 @@ package ai.blamely.cli
 
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.StandardProtocolFamily
 import java.net.URL
+import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
+import java.nio.channels.SelectionKey
+import java.nio.channels.Selector
+import java.nio.channels.SocketChannel
 
 enum class CliHealthStatus {
     HEALTHY,
@@ -68,20 +73,60 @@ object CliHealth {
         }
     }
 
-    private fun probeDaemonViaSocket(sockPath: String): DaemonStatus {
+    /**
+     * The same request over the daemon's Unix socket, under the same time limit.
+     *
+     * A channel read has no timeout of its own (SO_TIMEOUT does not apply to
+     * channels), and a blocking one waits for as long as the daemon holds the
+     * connection open without answering. The periodic refresh runs this probe
+     * first, so that wait stopped the refresh with it. The channel is therefore
+     * non-blocking: connect, write and read each wait on a selector, and all
+     * three share one deadline.
+     */
+    internal fun probeDaemonViaSocket(sockPath: String, timeoutMs: Int = PROBE_TIMEOUT_MS): DaemonStatus {
         return try {
+            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
             val req = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
                 .toByteArray(Charsets.UTF_8)
-            val addr = java.net.UnixDomainSocketAddress.of(sockPath)
-            java.nio.channels.SocketChannel.open(addr).use { ch ->
-                ch.configureBlocking(true)
-                ch.write(ByteBuffer.wrap(req))
-                val resp = ByteBuffer.allocate(256)
-                ch.read(resp)
-                resp.flip()
-                val text = Charsets.UTF_8.decode(resp).toString()
-                val ok = text.startsWith("HTTP/1.1 200") && text.contains("\"ok\"")
-                DaemonStatus(running = ok)
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { ch ->
+                ch.configureBlocking(false)
+                Selector.open().use { selector ->
+                    val key = ch.register(selector, 0)
+                    // Waits until the channel is ready for [op]; false once the
+                    // deadline has passed.
+                    fun ready(op: Int): Boolean {
+                        val leftMs = (deadline - System.nanoTime()) / 1_000_000
+                        if (leftMs <= 0) return false
+                        key.interestOps(op)
+                        selector.selectedKeys().clear()
+                        return selector.select(leftMs) > 0
+                    }
+
+                    if (!ch.connect(UnixDomainSocketAddress.of(sockPath))) {
+                        while (!ch.finishConnect()) {
+                            if (!ready(SelectionKey.OP_CONNECT)) return DaemonStatus(running = false)
+                        }
+                    }
+                    val out = ByteBuffer.wrap(req)
+                    while (out.hasRemaining()) {
+                        if (ch.write(out) == 0 && !ready(SelectionKey.OP_WRITE)) return DaemonStatus(running = false)
+                    }
+                    // The answer can arrive in more than one piece: read until it
+                    // holds what we look for, the daemon closes, or time is up.
+                    val resp = ByteBuffer.allocate(1024)
+                    var text = ""
+                    while (resp.hasRemaining()) {
+                        val n = ch.read(resp)
+                        if (n < 0) break
+                        if (n == 0) {
+                            if (!ready(SelectionKey.OP_READ)) break
+                            continue
+                        }
+                        text = String(resp.array(), 0, resp.position(), Charsets.UTF_8)
+                        if (text.contains("\"ok\"")) break
+                    }
+                    DaemonStatus(running = text.startsWith("HTTP/1.1 200") && text.contains("\"ok\""))
+                }
             }
         } catch (_: Exception) {
             DaemonStatus(running = false)

@@ -138,9 +138,14 @@ class CliDataService(private val project: Project) : Disposable {
         periodicAlarm.addRequest(
             {
                 if (!project.isDisposed) {
-                    refreshDaemonStatus()
-                    refresh()
-                    schedulePeriodic()
+                    // Whatever the probe or the refresh does, the next poll is
+                    // scheduled: this alarm is the only thing that re-arms it.
+                    try {
+                        refreshDaemonStatus()
+                        refresh()
+                    } finally {
+                        schedulePeriodic()
+                    }
                 }
             },
             // Safety backstop only — saves/VFS/HEAD changes drive the real refresh
