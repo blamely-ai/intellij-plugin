@@ -65,6 +65,17 @@ class CompletionDetector(private val project: Project) : Disposable {
     @Volatile
     var onEditObserved: ((absPath: String, prevText: String, newText: String, author: ai.blamely.authorship.Author) -> Unit)? = null
 
+    // Attribution v2: called for an undo or redo instead of onEditObserved. Such a
+    // change writes nothing new; it puts back content the document held before.
+    @Volatile
+    var onHistoryReplayed: ((absPath: String, prevText: String, newText: String) -> Unit)? = null
+
+    // Attribution v2: called for a change that only removes text. It is not an
+    // edit to record on its own: the tracker notes it and records it together
+    // with the change that follows (see reportDeletion).
+    @Volatile
+    var onDeletionObserved: ((absPath: String, prevText: String, newText: String) -> Unit)? = null
+
     @Volatile private var lastClipboardText: String = ""
     @Volatile private var lastClipboardReadMillis: Long = 0
 
@@ -361,14 +372,96 @@ class CompletionDetector(private val project: Project) : Disposable {
         scheduler.shutdownNow()
     }
 
+    /** Hands an undo/redo change to the working-log tracker with the full text
+     *  before and after it. Costs the same document copies as a classified edit,
+     *  so it is skipped when nothing consumes it. */
+    private fun reportHistoryReplay(event: DocumentEvent) {
+        val hook = onHistoryReplayed ?: return
+        if (!ai.blamely.settings.BlamelySettings.getInstance().attributionV2) return
+        try {
+            val vf = FileDocumentManager.getInstance().getFile(event.document) ?: return
+            if (!vf.isInLocalFileSystem) return
+            val newFull = event.document.text
+            val off = event.offset
+            val nfLen = event.newFragment.length
+            if (off !in 0..newFull.length || off + nfLen > newFull.length) return
+            val prevFull = newFull.substring(0, off) + event.oldFragment.toString() + newFull.substring(off + nfLen)
+            if (debugEnabled()) {
+                BlamelyLogger.info("undo/redo: ${vf.name} (-${event.oldFragment.length} +$nfLen chars)")
+            }
+            hook(vf.path, prevFull, newFull)
+        } catch (_: Exception) {
+            // best-effort: must never disrupt the editor
+        }
+    }
+
+    /** True when the change is the editor reloading the file from disk (git
+     *  checkout / stash pop / revert rewrote it) rather than anybody editing:
+     *  typing always leaves the document modified against its saved file, so a
+     *  bulk update, or a document that is unmodified right after a change, is a
+     *  reload. */
+    private fun isExternalReload(event: DocumentEvent): Boolean = try {
+        event.document.isInBulkUpdate || !FileDocumentManager.getInstance().isDocumentUnsaved(event.document)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Hands a change that only removes text to the working-log tracker, to be
+     *  noted. A deletion adds no line for anyone to be credited with.
+     *
+     *  An undo restores a line's author by the content it lands on
+     *  (FileTracker.restore), and the content right after a deletion was one
+     *  the tracker had never seen: undoing the edit that followed the deletion
+     *  turned the AI lines it brought back into Human.
+     *
+     *  It is deliberately not reported as an edit of its own. A cut and its
+     *  paste, or an apply that deletes and re-inserts, would then reach the
+     *  engine as two diffs and lose the authors of the lines that come back
+     *  (FileTracker.noteDeletion). */
+    private fun reportDeletion(event: DocumentEvent) {
+        val hook = onDeletionObserved ?: return
+        if (event.oldFragment.isEmpty()) return
+        if (!ai.blamely.settings.BlamelySettings.getInstance().attributionV2) return
+        try {
+            val vf = FileDocumentManager.getInstance().getFile(event.document) ?: return
+            if (!vf.isInLocalFileSystem) return
+            if (isExternalReload(event)) {
+                // Same rule as for an insertion: a reload must not fold into
+                // the working log.
+                project.getService(ai.blamely.authorship.WorkingLogTracker::class.java)?.discardFile(vf.path)
+                return
+            }
+            val newFull = event.document.text
+            val off = event.offset
+            if (off !in 0..newFull.length) return
+            val prevFull = newFull.substring(0, off) + event.oldFragment.toString() + newFull.substring(off)
+            hook(vf.path, prevFull, newFull)
+        } catch (_: Exception) {
+            // best-effort: must never disrupt the editor
+        }
+    }
+
     private fun handle(event: DocumentEvent) {
         // Undo/redo replays history — not fresh authorship, so never attribute it.
         // (VS Code bails on TextDocumentChangeReason.Undo|Redo; IntelliJ exposes no
         // per-event reason, so we consult the UndoManager.)
+        //
+        // The working-log tracker is told, so it can put back the authorship the
+        // restored content had; otherwise whatever an undo brings back is credited
+        // to the author of the next change.
         val undo = UndoManager.getInstance(project)
-        if (undo.isUndoInProgress || undo.isRedoInProgress) return
+        if (undo.isUndoInProgress || undo.isRedoInProgress) {
+            reportHistoryReplay(event)
+            return
+        }
         val newFragment = event.newFragment.toString()
-        if (newFragment.isEmpty()) return
+        if (newFragment.isEmpty()) {
+            // Nothing below handles a change that only removes text, and the
+            // pending flags are left for the insertion they were armed for. The
+            // working-log tracker still has to be told (see reportDeletion).
+            reportDeletion(event)
+            return
+        }
 
         // Consume the pending flags before any early return. Chat-apply wins
         // over inline if both somehow fired. The signal's source tool is
@@ -424,13 +517,7 @@ class CompletionDetector(private val project: Project) : Disposable {
                     // content must not fold into the working log — discard the
                     // file's tracker so the next real edit re-seeds. Mirrors the
                     // VS Code plugin's !doc.isDirty suppression.
-                    val fdm = FileDocumentManager.getInstance()
-                    val externalReload = try {
-                        event.document.isInBulkUpdate || !fdm.isDocumentUnsaved(event.document)
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (externalReload) {
+                    if (isExternalReload(event)) {
                         project.getService(ai.blamely.authorship.WorkingLogTracker::class.java)
                             ?.discardFile(vf.path)
                         return@let

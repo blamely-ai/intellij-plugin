@@ -61,7 +61,11 @@ dependencies {
     implementation("com.google.code.gson:gson:2.10.1")
     // SQLite via system `sqlite3` CLI only — sqlite-jdbc conflicts with IntelliJ SLF4J (LinkageError).
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.0")
+    // The platform test framework (BasePlatformTestCase) is JUnit 4.
+    testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.0")
     intellijPlatform {
+        testFramework(org.jetbrains.intellij.platform.gradle.TestFrameworkType.Platform)
         if (sandboxUltimate) {
             intellijIdeaUltimate("2023.2")
         } else {
