@@ -70,6 +70,12 @@ class CompletionDetector(private val project: Project) : Disposable {
     @Volatile
     var onHistoryReplayed: ((absPath: String, prevText: String, newText: String) -> Unit)? = null
 
+    // Attribution v2: called for a change that only removes text. It is not an
+    // edit to record on its own: the tracker notes it and records it together
+    // with the change that follows (see reportDeletion).
+    @Volatile
+    var onDeletionObserved: ((absPath: String, prevText: String, newText: String) -> Unit)? = null
+
     @Volatile private var lastClipboardText: String = ""
     @Volatile private var lastClipboardReadMillis: Long = 0
 
@@ -400,17 +406,20 @@ class CompletionDetector(private val project: Project) : Disposable {
         false
     }
 
-    /** Hands a change that only removes text to the working-log tracker, as a
-     *  Human change: a deletion adds no line for anyone to be credited with.
+    /** Hands a change that only removes text to the working-log tracker, to be
+     *  noted. A deletion adds no line for anyone to be credited with.
      *
-     *  The tracker has to see every state the document passes through, not only
-     *  the ones an insertion leads to. An undo restores a line's author by the
-     *  content it lands on (FileTracker.restore), and the content right after a
-     *  deletion was one the tracker had never seen: undoing the edit that
-     *  followed the deletion turned the AI lines it brought back into Human.
-     *  The VS Code plugin reports deletions like any other change. */
+     *  An undo restores a line's author by the content it lands on
+     *  (FileTracker.restore), and the content right after a deletion was one
+     *  the tracker had never seen: undoing the edit that followed the deletion
+     *  turned the AI lines it brought back into Human.
+     *
+     *  It is deliberately not reported as an edit of its own. A cut and its
+     *  paste, or an apply that deletes and re-inserts, would then reach the
+     *  engine as two diffs and lose the authors of the lines that come back
+     *  (FileTracker.noteDeletion). */
     private fun reportDeletion(event: DocumentEvent) {
-        val hook = onEditObserved ?: return
+        val hook = onDeletionObserved ?: return
         if (event.oldFragment.isEmpty()) return
         if (!ai.blamely.settings.BlamelySettings.getInstance().attributionV2) return
         try {
@@ -426,12 +435,7 @@ class CompletionDetector(private val project: Project) : Disposable {
             val off = event.offset
             if (off !in 0..newFull.length) return
             val prevFull = newFull.substring(0, off) + event.oldFragment.toString() + newFull.substring(off)
-            hook(
-                vf.path,
-                prevFull,
-                newFull,
-                ai.blamely.authorship.Author(ai.blamely.authorship.AuthorType.HUMAN, genType = "human"),
-            )
+            hook(vf.path, prevFull, newFull)
         } catch (_: Exception) {
             // best-effort: must never disrupt the editor
         }

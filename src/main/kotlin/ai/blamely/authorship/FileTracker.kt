@@ -55,11 +55,41 @@ class FileTracker(baseline: String, priorLog: WorkingLog? = null) {
         return true
     }
 
+    /** Note a change that only REMOVED text, without folding it in.
+     *
+     *  The state the deletion leaves is remembered, so an undo or redo that
+     *  lands on it finds its authorship (restore). The tracker itself stays
+     *  where it was: the next change is still diffed against the content from
+     *  before the deletion, in one piece with it.
+     *
+     *  That one piece is what the engine needs. A cut and a paste, or an apply
+     *  that deletes the text and writes it back changed, are a deletion and an
+     *  insertion; the engine pairs the lines that come back with the lines that
+     *  went (unchanged, moved) only while it sees both sides in one diff. Folded
+     *  in on its own, the deletion left nothing to pair with: a moved AI block
+     *  came back Human, and human lines an AI apply wrote back unchanged came
+     *  back AI.
+     *
+     *  The cost, as before this method existed: a line the human only shortened
+     *  (a deletion inside it) is seen with the next change and credited to that
+     *  change's author.
+     *
+     *  tracker.ts has no counterpart yet. The VS Code plugin folds every event
+     *  as it comes, deletions included, so the two plugins differ here: a cut
+     *  and paste of an AI block ends Human there and AI here. Which is right is
+     *  open (the paste is also recorded as a human copypaste in both). */
+    fun noteDeletion(newContent: String) {
+        if (newContent == lastContent) return
+        rememberAs(newContent, attribute(log, lastContent, newContent, humanAuthor()))
+    }
+
     /** Remember the current log as the authorship of the current content. */
-    private fun remember() {
-        val key = contentKey(lastContent)
+    private fun remember() = rememberAs(lastContent, log)
+
+    private fun rememberAs(content: String, itsLog: WorkingLog?) {
+        val key = contentKey(content)
         remembered.remove(key) // re-insert as the most recent
-        remembered[key] = log
+        remembered[key] = itsLog
         if (remembered.size > MAX_REMEMBERED_STATES) {
             val oldest = remembered.keys.iterator()
             oldest.next()

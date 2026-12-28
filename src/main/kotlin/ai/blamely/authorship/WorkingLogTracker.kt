@@ -86,6 +86,26 @@ class WorkingLogTracker(private val project: Project) : Disposable {
         }
     }
 
+    /** Called by CompletionDetector for a change that only removed text. The
+     *  deletion is noted for a later undo and not folded in (FileTracker.
+     *  noteDeletion), so nothing changes in the log and nothing is flushed: the
+     *  change that follows is recorded together with it. prevText seeds the
+     *  tracker if this is the first the tracker sees of the file. */
+    fun onDeletion(absPath: String, prevText: String, newText: String) {
+        if (absPath.isBlank() || newText == prevText || !BlamelySettings.getInstance().attributionV2) return
+        if (project.getService(ai.blamely.git.GitOpState::class.java)?.isActive() == true) {
+            discardFile(absPath)
+            return
+        }
+        exec.submit {
+            try {
+                trackers.getOrPut(absPath) { seedTracker(absPath, prevText) }.noteDeletion(newText)
+            } catch (_: Exception) {
+                // best-effort: a working-log failure must never disrupt the IDE
+            }
+        }
+    }
+
     /** Flush every tracked file immediately (e.g. on IDE focus loss, before a commit
      *  reads the working log). Runs on the worklog executor for map safety. With
      *  force=true, re-persist even non-dirty trackers — used on a same-SHA branch
