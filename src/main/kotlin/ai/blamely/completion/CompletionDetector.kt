@@ -389,6 +389,54 @@ class CompletionDetector(private val project: Project) : Disposable {
         }
     }
 
+    /** True when the change is the editor reloading the file from disk (git
+     *  checkout / stash pop / revert rewrote it) rather than anybody editing:
+     *  typing always leaves the document modified against its saved file, so a
+     *  bulk update, or a document that is unmodified right after a change, is a
+     *  reload. */
+    private fun isExternalReload(event: DocumentEvent): Boolean = try {
+        event.document.isInBulkUpdate || !FileDocumentManager.getInstance().isDocumentUnsaved(event.document)
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** Hands a change that only removes text to the working-log tracker, as a
+     *  Human change: a deletion adds no line for anyone to be credited with.
+     *
+     *  The tracker has to see every state the document passes through, not only
+     *  the ones an insertion leads to. An undo restores a line's author by the
+     *  content it lands on (FileTracker.restore), and the content right after a
+     *  deletion was one the tracker had never seen: undoing the edit that
+     *  followed the deletion turned the AI lines it brought back into Human.
+     *  The VS Code plugin reports deletions like any other change. */
+    private fun reportDeletion(event: DocumentEvent) {
+        val hook = onEditObserved ?: return
+        if (event.oldFragment.isEmpty()) return
+        if (!ai.blamely.settings.BlamelySettings.getInstance().attributionV2) return
+        try {
+            val vf = FileDocumentManager.getInstance().getFile(event.document) ?: return
+            if (!vf.isInLocalFileSystem) return
+            if (isExternalReload(event)) {
+                // Same rule as for an insertion: a reload must not fold into
+                // the working log.
+                project.getService(ai.blamely.authorship.WorkingLogTracker::class.java)?.discardFile(vf.path)
+                return
+            }
+            val newFull = event.document.text
+            val off = event.offset
+            if (off !in 0..newFull.length) return
+            val prevFull = newFull.substring(0, off) + event.oldFragment.toString() + newFull.substring(off)
+            hook(
+                vf.path,
+                prevFull,
+                newFull,
+                ai.blamely.authorship.Author(ai.blamely.authorship.AuthorType.HUMAN, genType = "human"),
+            )
+        } catch (_: Exception) {
+            // best-effort: must never disrupt the editor
+        }
+    }
+
     private fun handle(event: DocumentEvent) {
         // Undo/redo replays history — not fresh authorship, so never attribute it.
         // (VS Code bails on TextDocumentChangeReason.Undo|Redo; IntelliJ exposes no
@@ -403,7 +451,13 @@ class CompletionDetector(private val project: Project) : Disposable {
             return
         }
         val newFragment = event.newFragment.toString()
-        if (newFragment.isEmpty()) return
+        if (newFragment.isEmpty()) {
+            // Nothing below handles a change that only removes text, and the
+            // pending flags are left for the insertion they were armed for. The
+            // working-log tracker still has to be told (see reportDeletion).
+            reportDeletion(event)
+            return
+        }
 
         // Consume the pending flags before any early return. Chat-apply wins
         // over inline if both somehow fired. The signal's source tool is
@@ -459,13 +513,7 @@ class CompletionDetector(private val project: Project) : Disposable {
                     // content must not fold into the working log — discard the
                     // file's tracker so the next real edit re-seeds. Mirrors the
                     // VS Code plugin's !doc.isDirty suppression.
-                    val fdm = FileDocumentManager.getInstance()
-                    val externalReload = try {
-                        event.document.isInBulkUpdate || !fdm.isDocumentUnsaved(event.document)
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (externalReload) {
+                    if (isExternalReload(event)) {
                         project.getService(ai.blamely.authorship.WorkingLogTracker::class.java)
                             ?.discardFile(vf.path)
                         return@let
