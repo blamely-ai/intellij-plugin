@@ -2,7 +2,7 @@
 <idea-plugin>
   <id>ai.blamely</id>
   <name>Blamely</name>
-  <version>1.8.8</version>
+  <version>1.8.9</version>
   <vendor email="support@blamely.ai" url="https://blamely.ai">Blamely</vendor>
 
   <description><![CDATA[
@@ -98,6 +98,12 @@ blamely doctor    # full self-check
   ]]></description>
 
   <change-notes><![CDATA[
+    <h3>1.8.9</h3>
+    <ul>
+      <li><b>Undo no longer turns AI code into yours</b> — when you changed or deleted an AI line and then brought it back with Undo, it could be shown as written by you. Undo and redo now bring a line back with the author it had before.</li>
+      <li><b>The Blamely tool window no longer says "daemon not detected" while Blamely is running</b> — the line was never updated, so it said so on every machine, whatever state the background agent was in. It now shows the same state as the lamp in the status bar.</li>
+      <li><b>No more false "daemon offline" message when the IDE starts</b> — it could appear when the background agent was only slow to answer. Blamely now waits a little longer before saying so.</li>
+    </ul>
     <h3>1.8.8</h3>
     <ul>
       <li><b>The Windows setup finishes setting up Blamely again</b> — the setup showed an "Unknown constant" error and skipped its last step, so the background agent, git hooks and IDE plugins were never set up and nothing was recorded. The setup now completes this step.</li>
